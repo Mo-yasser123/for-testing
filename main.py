@@ -2,7 +2,7 @@
 MTI E-Learning Notifier
 ~~~~~~~~~~~~~~~~~~~~~~~
 Monitors the MTI Moodle platform for upcoming events, midterm grades, and final grades,
-then delivers formatted notifications to a Telegram chat.
+then delivers formatted notifications to a Telegram chat and generates an iCalendar (.ics) feed.
 
 Supports:
 - --test-channel / TEST_CHANNEL=true       : Sends to TEST_CHAT_ID without updating state files.
@@ -14,15 +14,17 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import logging
 import os
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import requests
@@ -56,6 +58,7 @@ MOODLE_BASE_URL      = "https://elearning-01.mti.edu.eg"
 EVENTS_FILE          = BASE_DIR / "sent_events.json"
 GRADES_FILE          = BASE_DIR / "sent_grades.json"
 REMINDERS_FILE       = BASE_DIR / "sent_reminders.json"
+ICS_FILE             = BASE_DIR / "mti_deadlines.ics"
 CAIRO_TZ             = ZoneInfo("Africa/Cairo")
 MAX_PERSISTED_IDS    = 500
 REQUEST_TIMEOUT      = 25  # seconds
@@ -113,6 +116,124 @@ def load_ids(path: Path) -> list[str]:
 def save_ids(path: Path, ids: list[str]) -> None:
     with path.open("w", encoding="utf-8") as fh:
         json.dump(ids[-MAX_PERSISTED_IDS:], fh, ensure_ascii=False, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Calendar helpers (.ics feed + Google Calendar link)
+# ---------------------------------------------------------------------------
+
+
+def _ics_escape(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace(";", r"\;")
+        .replace(",", r"\,")
+        .replace("\r\n", r"\n")
+        .replace("\n", r"\n")
+    )
+
+
+def build_google_calendar_url(event: dict[str, Any]) -> str:
+    ts = event.get("timesort")
+    if not ts:
+        return ""
+
+    dt_end = datetime.fromtimestamp(ts, tz=timezone.utc)
+    dt_start = dt_end - timedelta(minutes=30)
+    dates = f"{dt_start.strftime('%Y%m%dT%H%M%SZ')}/{dt_end.strftime('%Y%m%dT%H%M%SZ')}"
+
+    task = event["title"].replace(" is due", "").strip()
+    instructor = resolve_instructor(event["course"])
+    details_parts = [
+        f"Course: {event['course']}",
+        f"Instructor: {instructor}",
+    ]
+    if event.get("description"):
+        details_parts.append(f"Details: {event['description']}")
+    details_parts.append(f"Moodle: {event['link']}")
+
+    params = {
+        "action": "TEMPLATE",
+        "text": f"{task} ({event['course']})",
+        "dates": dates,
+        "details": "\n".join(details_parts),
+    }
+    return f"https://calendar.google.com/calendar/render?{urlencode(params)}"
+
+
+def save_ics_calendar(all_events: list[dict[str, Any]], path: Path = ICS_FILE) -> None:
+    now_stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//MTI E-Learning Notifier//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-CALNAME:MTI Deadlines",
+        "X-WR-TIMEZONE:Africa/Cairo",
+    ]
+
+    count = 0
+    for ev in all_events:
+        ts = ev.get("timesort")
+        if not ts:
+            continue
+
+        dt_end = datetime.fromtimestamp(ts, tz=timezone.utc)
+        dt_start = dt_end - timedelta(minutes=30)
+        task = ev["title"].replace(" is due", "").strip()
+        instructor = resolve_instructor(ev["course"])
+
+        raw_key = str(ev.get("raw_id") or ev["id"])
+        uid_hash = hashlib.md5(raw_key.encode("utf-8")).hexdigest()
+        uid = f"{uid_hash}@mti-notifier"
+
+        desc_lines = [
+            f"Course: {ev['course']}",
+            f"Instructor: {instructor}",
+        ]
+        if ev.get("description"):
+            desc_lines.append(f"Details: {ev['description']}")
+        desc_lines.append(f"Moodle: {ev['link']}")
+
+        lines.extend([
+            "BEGIN:VEVENT",
+            f"UID:{uid}",
+            f"DTSTAMP:{now_stamp}",
+            f"DTSTART:{dt_start.strftime('%Y%m%dT%H%M%SZ')}",
+            f"DTEND:{dt_end.strftime('%Y%m%dT%H%M%SZ')}",
+            f"SUMMARY:{_ics_escape(f'[{ev[\"course\"]}] {task}')}",
+            f"DESCRIPTION:{_ics_escape(chr(10).join(desc_lines))}",
+            f"URL:{ev['link']}",
+            "BEGIN:VALARM",
+            f"TRIGGER:-PT{REMINDER_HOURS}H",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{_ics_escape(f'{task} is due in {REMINDER_HOURS} hours')}",
+            "END:VALARM",
+            "BEGIN:VALARM",
+            f"TRIGGER:-PT{FINAL_REMINDER_HOURS}H",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{_ics_escape(f'Final reminder: {task} is due in {FINAL_REMINDER_HOURS} hour')}",
+            "END:VALARM",
+            "END:VEVENT",
+        ])
+        count += 1
+
+    lines.append("END:VCALENDAR")
+    content = "\r\n".join(lines) + "\r\n"
+
+    # Write only if content (excluding DTSTAMP) actually changed to avoid empty commits
+    def _strip_stamp(text: str) -> str:
+        return re.sub(r"^DTSTAMP:.*$", "", text, flags=re.MULTILINE)
+
+    if path.exists():
+        existing = path.read_text(encoding="utf-8")
+        if _strip_stamp(existing) == _strip_stamp(content):
+            log.info("Calendar file '%s' is already up to date (%d event(s)).", path.name, count)
+            return
+
+    path.write_text(content, encoding="utf-8", newline="")
+    log.info("Updated calendar file '%s' with %d event(s).", path.name, count)
 
 
 # ---------------------------------------------------------------------------
@@ -552,11 +673,16 @@ def build_event_message(event: dict[str, Any]) -> str:
             desc = desc[:147] + "..."
         parts.append(f"<b>Details</b>     <i>{e(desc)}</i>")
 
+    footer_links = [f"<a href='{e(event['link'], quote=True)}'><b>Open in Moodle</b></a>"]
+    gcal_url = build_google_calendar_url(event)
+    if gcal_url:
+        footer_links.append(f"<a href='{e(gcal_url, quote=True)}'><b>Add to Google Calendar</b></a>")
+
     parts += [
         "",
         f"في assignment جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه.",
         _DIVIDER,
-        f"<a href='{e(event['link'], quote=True)}'><b>Open in Moodle</b></a>",
+        "  |  ".join(footer_links),
     ]
     return "\n".join(parts)
 
@@ -715,12 +841,14 @@ def notify_error(exc: Exception, stage: str = "General", dry_run: bool = False) 
 def send_sample_previews(target_chat_id: str, dry_run: bool) -> None:
     now = datetime.now(tz=CAIRO_TZ)
     fmt = "%A, %d %b %Y  %I:%M %p"
+    sample_due = now + timedelta(days=2)
 
     samples = [
         build_event_message({
             "title": "Lab 5 Submission is due",
             "course": "Introduction to Programming",
-            "deadline": (now + timedelta(days=2)).strftime(fmt),
+            "deadline": sample_due.strftime(fmt),
+            "timesort": int(sample_due.timestamp()),
             "link": f"{MOODLE_BASE_URL}/my/",
             "description": "Upload your code and flowchart before the deadline.",
         }),
@@ -869,6 +997,7 @@ def main() -> None:
             save_ids(EVENTS_FILE, sent_events)
             save_ids(GRADES_FILE, sent_grades)
             save_ids(REMINDERS_FILE, sent_reminders)
+            save_ics_calendar(all_events, ICS_FILE)
             log.info("Run completed successfully.")
 
     except Exception as exc:
