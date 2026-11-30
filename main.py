@@ -188,6 +188,7 @@ def save_ics_calendar(all_events: list[dict[str, Any]], path: Path = ICS_FILE) -
         uid_hash = hashlib.md5(raw_key.encode("utf-8")).hexdigest()
         uid = f"{uid_hash}@mti-notifier"
 
+        summary_text = f"[{ev['course']}] {task}"
         desc_lines = [
             f"Course: {ev['course']}",
             f"Instructor: {instructor}",
@@ -202,16 +203,16 @@ def save_ics_calendar(all_events: list[dict[str, Any]], path: Path = ICS_FILE) -
             f"DTSTAMP:{now_stamp}",
             f"DTSTART:{dt_start.strftime('%Y%m%dT%H%M%SZ')}",
             f"DTEND:{dt_end.strftime('%Y%m%dT%H%M%SZ')}",
-            f"SUMMARY:{_ics_escape(f'[{ev[\"course\"]}] {task}')}",
+            f"SUMMARY:{_ics_escape(summary_text)}",
             f"DESCRIPTION:{_ics_escape(chr(10).join(desc_lines))}",
             f"URL:{ev['link']}",
             "BEGIN:VALARM",
-            f"TRIGGER:-PT{REMINDER_HOURS}H",
+            f"TRIGGER;RELATED=END:-PT{REMINDER_HOURS}H",
             "ACTION:DISPLAY",
             f"DESCRIPTION:{_ics_escape(f'{task} is due in {REMINDER_HOURS} hours')}",
             "END:VALARM",
             "BEGIN:VALARM",
-            f"TRIGGER:-PT{FINAL_REMINDER_HOURS}H",
+            f"TRIGGER;RELATED=END:-PT{FINAL_REMINDER_HOURS}H",
             "ACTION:DISPLAY",
             f"DESCRIPTION:{_ics_escape(f'Final reminder: {task} is due in {FINAL_REMINDER_HOURS} hour')}",
             "END:VALARM",
@@ -222,7 +223,6 @@ def save_ics_calendar(all_events: list[dict[str, Any]], path: Path = ICS_FILE) -
     lines.append("END:VCALENDAR")
     content = "\r\n".join(lines) + "\r\n"
 
-    # Write only if content (excluding DTSTAMP) actually changed to avoid empty commits
     def _strip_stamp(text: str) -> str:
         return re.sub(r"^DTSTAMP:.*$", "", text, flags=re.MULTILINE)
 
@@ -237,7 +237,7 @@ def save_ics_calendar(all_events: list[dict[str, Any]], path: Path = ICS_FILE) -
 
 
 # ---------------------------------------------------------------------------
-# HTTP session
+# HTTP sessions
 # ---------------------------------------------------------------------------
 
 
@@ -258,6 +258,23 @@ def build_session() -> requests.Session:
     session.mount("https://", adapter)
     session.mount("http://",  adapter)
     return session
+
+
+def _build_telegram_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=3,
+        backoff_factor=1.5,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["POST"],
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    return session
+
+
+_TELEGRAM_SESSION = _build_telegram_session()
 
 
 # ---------------------------------------------------------------------------
@@ -403,11 +420,16 @@ def fetch_all_moodle_events(
         )
 
         clean_title = title.replace(" is due", "").strip()
-        storage_key = clean_title or event_id or f"{title}_{deadline}"
+        legacy_key  = clean_title or event_id or f"{title}_{deadline}"
+        if event_id:
+            storage_key = f"{course} | {clean_title or title} (#{event_id})"
+        else:
+            storage_key = f"{course} | {clean_title or title} ({deadline})"
 
         results.append({
             "id":          storage_key,
             "raw_id":      event_id,
+            "legacy_id":   legacy_key,
             "title":       title,
             "deadline":    deadline,
             "timesort":    ts,
@@ -427,7 +449,9 @@ def filter_new_events(
     seen = set(sent_ids)
     new = [
         ev for ev in all_events
-        if ev["id"] not in seen and (not ev.get("raw_id") or ev["raw_id"] not in seen)
+        if ev["id"] not in seen
+        and (not ev.get("raw_id") or ev["raw_id"] not in seen)
+        and (not ev.get("legacy_id") or ev["legacy_id"] not in seen)
     ]
     log.info("Found %d new event(s).", len(new))
     return new
@@ -453,22 +477,35 @@ def filter_reminder_events(
         if ev["id"] in skip_event_ids:
             continue
 
-        raw_id = ev.get("raw_id") or ""
+        raw_id    = ev.get("raw_id") or ""
+        legacy_id = ev.get("legacy_id") or ""
+
         final_key = f"{ev['id']}_final"
         first_key = f"{ev['id']}_{REMINDER_HOURS}h"
-        old_final_key = f"{raw_id}_final" if raw_id else ""
-        old_first_key = f"{raw_id}_{REMINDER_HOURS}h" if raw_id else ""
+
+        old_final_keys = {
+            k for k in (
+                f"{raw_id}_final" if raw_id else "",
+                f"{legacy_id}_final" if legacy_id else "",
+            )
+            if k
+        }
+        old_first_keys = {
+            k for k in (
+                ev["id"],
+                raw_id,
+                legacy_id,
+                f"{raw_id}_{REMINDER_HOURS}h" if raw_id else "",
+                f"{legacy_id}_{REMINDER_HOURS}h" if legacy_id else "",
+            )
+            if k
+        }
 
         if ts <= final_cutoff_ts:
-            if final_key not in already_reminded and old_final_key not in already_reminded:
+            if final_key not in already_reminded and not (old_final_keys & already_reminded):
                 final_reminders.append({**ev, "reminder_key": final_key})
         else:
-            if (
-                first_key not in already_reminded
-                and ev["id"] not in already_reminded
-                and old_first_key not in already_reminded
-                and raw_id not in already_reminded
-            ):
+            if first_key not in already_reminded and not (old_first_keys & already_reminded):
                 first_reminders.append({**ev, "reminder_key": first_key})
 
     log.info(
@@ -512,19 +549,23 @@ _FINAL_KEYWORDS = [
 ]
 
 
+def _matches_keywords(text: str, tokens: set[str], keywords: list[str]) -> bool:
+    if any(" " in kw and kw in text for kw in keywords):
+        return True
+    if any(" " not in kw and kw in tokens for kw in keywords):
+        return True
+    return False
+
+
 def _detect_exam_type(row_text: str) -> str | None:
     cleaned = re.sub(r"""["'/\\-]+""", " ", row_text.lower())
     text = re.sub(r"\s+", " ", cleaned).strip()
     tokens = set(text.split())
 
-    if any(kw in text for kw in _FINAL_KEYWORDS):
+    if _matches_keywords(text, tokens, _FINAL_KEYWORDS):
         return "final"
-
-    if any(" " in kw and kw in text for kw in _MIDTERM_KEYWORDS):
+    if _matches_keywords(text, tokens, _MIDTERM_KEYWORDS):
         return "midterm"
-    if any(" " not in kw and kw in tokens for kw in _MIDTERM_KEYWORDS):
-        return "midterm"
-
     return None
 
 
@@ -613,7 +654,7 @@ def send_message(text: str, target_chat_id: str, dry_run: bool = False) -> bool:
 
     endpoint = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
-        r = requests.post(
+        r = _TELEGRAM_SESSION.post(
             endpoint,
             json={
                 "chat_id": target_chat_id,
@@ -657,13 +698,27 @@ def build_event_message(event: dict[str, Any]) -> str:
     task       = event["title"].replace(" is due", "").strip()
     instructor = resolve_instructor(event["course"])
     e          = html.escape
+    kind       = _classify_event(event)
+
+    if kind == "quiz_closes":
+        header = "📝 <b>QUIZ NOTIFICATION</b>"
+        label  = "Quiz"
+        note   = f"في ميعاد قفل كويز نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه."
+    elif kind == "quiz_opens":
+        header = "📝 <b>QUIZ NOTIFICATION</b>"
+        label  = "Quiz"
+        note   = f"في كويز جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه."
+    else:
+        header = "📌 <b>ASSIGNMENT NOTIFICATION</b>"
+        label  = "Assignment"
+        note   = f"في assignment جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه."
 
     parts = [
-        "📌 <b>ACADEMIC NOTIFICATION</b>",
+        header,
         _DIVIDER,
         f"<b>Course</b>      {e(event['course'])}",
         f"<b>Instructor</b>  {e(instructor)}",
-        f"<b>Task</b>        {e(task)}",
+        f"<b>{label:<10}</b>  {e(task)}",
         f"<b>Deadline</b>    {e(event['deadline'])}",
     ]
 
@@ -680,7 +735,7 @@ def build_event_message(event: dict[str, Any]) -> str:
 
     parts += [
         "",
-        f"في assignment جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه.",
+        note,
         _DIVIDER,
         "  |  ".join(footer_links),
     ]
@@ -851,6 +906,14 @@ def send_sample_previews(target_chat_id: str, dry_run: bool) -> None:
             "timesort": int(sample_due.timestamp()),
             "link": f"{MOODLE_BASE_URL}/my/",
             "description": "Upload your code and flowchart before the deadline.",
+        }),
+        build_event_message({
+            "title": "Quiz 2 opens",
+            "course": "Linear Algebra",
+            "deadline": (now + timedelta(days=3)).strftime(fmt),
+            "timesort": int((now + timedelta(days=3)).timestamp()),
+            "link": f"{MOODLE_BASE_URL}/mod/quiz/view.php?id=101",
+            "description": "Covers Chapters 1 to 3.",
         }),
         build_reminder_message({
             "title": "Quiz 1 closes",
