@@ -1,0 +1,160 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//MTI E-Learning Notifier//EN
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+X-WR-CALNAME:MTI Deadlines
+X-WR-TIMEZONE:Africa/Cairo
+BEGIN:VEVENT
+UID:2c72d354d8bee2a9a345689ec0abd978@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261202T013100Z
+DTEND:20261202T020100Z
+SUMMARY:[Introduction to Programming] Assignment (11)
+DESCRIPTION:Course: Introduction to Programming\nInstructor: Dr. Hafez M.S. Abdel-Wahab\nDetails: Solve Assignments #7-#9 from the Book Get the page from Assignment file & Solve in it with hand-writing\nMoodle: https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209445
+URL:https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209445
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:Assignment (11) is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: Assignment (11) is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:2e2cd7615273534f691620f7033d6b76@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261207T013100Z
+DTEND:20261207T020100Z
+SUMMARY:[Introduction to Programming] Assignment (12)
+DESCRIPTION:Course: Introduction to Programming\nInstructor: Dr. Hafez M.S. Abdel-Wahab\nDetails: Solve Assignments #10 & #11 from the Book Get the page from Assignment file & Solve in it with hand-writing\nMoodle: https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209446
+URL:https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209446
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:Assignment (12) is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: Assignment (12) is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:d47b8fbe290945117e484d398c76c406@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261211T073300Z
+DTEND:20261211T080300Z
+SUMMARY:[Introduction to Programming] Complete Program with Modules
+DESCRIPTION:Course: Introduction to Programming\nInstructor: Dr. Hafez M.S. Abdel-Wahab\nDetails: Write a program (pseudo code and draw a flow-chart) that contains a Main Module & one Auxiliary Module (name it Max2 with 2 parameters). The Main module prompts user to enter 4 numbers\, then it calls the auxiliary module. The Auxiliary Module receives 2 numbers & return the maximum of them. The program will get the maximum of the 4 numbers. Here is an example of input-output dialogue of the program: Program to get Max of 4 Numbers\n********************************\nEnter 4 Numbers: 22 -90 17 88 ----------------------------- The Maximum of the 4 Numbers is: 88\nPress any key to close console\nMoodle: https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209447
+URL:https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209447
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:Complete Program with Modules is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: Complete Program with Modules is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:0c5cf32a0d6a4060b380af168158a146@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261211T123000Z
+DTEND:20261211T130000Z
+SUMMARY:[English Language I] F26 English I - Quiz 2 [Fri\, 11-Dec-2026\, 3:00 PM - 9:00 PM] opens
+DESCRIPTION:Course: English Language I\nInstructor: Dr. Rasha Saeed\nDetails: Please\, read the following instructions before starting the quiz session: It is preferred that you use a desktop\, a laptop or a tablet to open the quiz session\; maximize the window in order to have a wider and comprehensive view. Mobile phones are not preferred. Make sure that you have a stable internet connection. The quiz session opens on Friday 11-Dec-2026 at 3:00 p.m. and closes same day at 9:00 p.m. Duration of the quiz is 60 minutes. You are allowed two attempts\; the highest score will count as the final score. Questions of the quiz are sequential. This means you can only move forward once you click "next"\; you cannot go backward. The quiz covers material taught in: Chapter 4 and Chapter 5\; Readings 3 and 4\; and Grammar lesson 2 (Parallelism). The score will appear immediately after each attempt. You can review your answers and the model answer only when the entire quiz session closes after 9:00 p.m. This quiz weighs "5 marks" of the coursework. Being a pre-final activity\, it should be a proper preparation for the final exam. So\, I urge you to take it seriously. All the best :)\nMoodle: https://elearning-01.mti.edu.eg/mod/quiz/view.php?id=214928
+URL:https://elearning-01.mti.edu.eg/mod/quiz/view.php?id=214928
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:F26 English I - Quiz 2 [Fri\, 11-Dec-2026\, 3:00 PM - 9:00 PM] opens is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: F26 English I - Quiz 2 [Fri\, 11-Dec-2026\, 3:00 PM - 9:00 PM] opens is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:2d821f9d210b3b0ec98f18bf84253c0f@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261211T183000Z
+DTEND:20261211T190000Z
+SUMMARY:[English Language I] F26 English I - Quiz 2 [Fri\, 11-Dec-2026\, 3:00 PM - 9:00 PM] closes
+DESCRIPTION:Course: English Language I\nInstructor: Dr. Rasha Saeed\nDetails: Please\, read the following instructions before starting the quiz session: It is preferred that you use a desktop\, a laptop or a tablet to open the quiz session\; maximize the window in order to have a wider and comprehensive view. Mobile phones are not preferred. Make sure that you have a stable internet connection. The quiz session opens on Friday 11-Dec-2026 at 3:00 p.m. and closes same day at 9:00 p.m. Duration of the quiz is 60 minutes. You are allowed two attempts\; the highest score will count as the final score. Questions of the quiz are sequential. This means you can only move forward once you click "next"\; you cannot go backward. The quiz covers material taught in: Chapter 4 and Chapter 5\; Readings 3 and 4\; and Grammar lesson 2 (Parallelism). The score will appear immediately after each attempt. You can review your answers and the model answer only when the entire quiz session closes after 9:00 p.m. This quiz weighs "5 marks" of the coursework. Being a pre-final activity\, it should be a proper preparation for the final exam. So\, I urge you to take it seriously. All the best :)\nMoodle: https://elearning-01.mti.edu.eg/mod/quiz/view.php?id=214928
+URL:https://elearning-01.mti.edu.eg/mod/quiz/view.php?id=214928
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:F26 English I - Quiz 2 [Fri\, 11-Dec-2026\, 3:00 PM - 9:00 PM] closes is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: F26 English I - Quiz 2 [Fri\, 11-Dec-2026\, 3:00 PM - 9:00 PM] closes is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:a006c5c497ac22bc39a5698420ddb004@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261218T183000Z
+DTEND:20261218T190000Z
+SUMMARY:[English Language I] F26 English I Summative Coursework Sheet [Due: Friday 18-Dec-2026]
+DESCRIPTION:Course: English Language I\nInstructor: Dr. Rasha Saeed\nDetails: Carefully read the following instructions: Use the attached word document to complete the assignment. Submission will be open for five days starting Monday 14-Dec-2026\, 9:00 am and will close with no further extensions on Friday 18-Dec-2024\, 9:00 pm . Only online submission is acceptable. Only PDF format is allowed for upload. You must rename the file under your name (e.g. Ahmed Aly Mahmoud Kamel) You must include a scanned copy of your MTI ID card in the designated field on the covering page. The weight of this assignment is "10 marks" . The above instructions are posted and the file is uploaded as per today Friday 27-Nov-2026\, 12:00 pm (i.e. 22 days prior to the deadline ). In other words\, no excuses will be accepted to miss completing the assignment. All the best\nMoodle: https://elearning-01.mti.edu.eg/mod/assign/view.php?id=208817
+URL:https://elearning-01.mti.edu.eg/mod/assign/view.php?id=208817
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:F26 English I Summative Coursework Sheet [Due: Friday 18-Dec-2026] is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: F26 English I Summative Coursework Sheet [Due: Friday 18-Dec-2026] is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:e06b1d46158a43b35638722303b916be@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261219T013100Z
+DTEND:20261219T020100Z
+SUMMARY:[Introduction to Programming] Assignment (13)
+DESCRIPTION:Course: Introduction to Programming\nInstructor: Dr. Hafez M.S. Abdel-Wahab\nDetails: Solve Assignments #12-#14 from the Book Get the page from Assignment file & Solve in it with hand-writing\nMoodle: https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209448
+URL:https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209448
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:Assignment (13) is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: Assignment (13) is due in 1 hour
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:9d533416fe8c20bff789c2ce87b6bc28@mti-notifier
+DTSTAMP:20261130T171148Z
+DTSTART:20261221T073300Z
+DTEND:20261221T080300Z
+SUMMARY:[Introduction to Programming] Review Questions
+DESCRIPTION:Course: Introduction to Programming\nInstructor: Dr. Hafez M.S. Abdel-Wahab\nDetails: Solve the following in your Book: Question 1: Page 154 Question 1-4: Pages 157-158\nMoodle: https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209449
+URL:https://elearning-01.mti.edu.eg/mod/assign/view.php?id=209449
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT6H
+ACTION:DISPLAY
+DESCRIPTION:Review Questions is due in 6 hours
+END:VALARM
+BEGIN:VALARM
+TRIGGER;RELATED=END:-PT1H
+ACTION:DISPLAY
+DESCRIPTION:Final reminder: Review Questions is due in 1 hour
+END:VALARM
+END:VEVENT
+END:VCALENDAR
