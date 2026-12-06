@@ -308,10 +308,9 @@ def fetch_all_moodle_events(
 
 
 def _remember_event(sent_events: list[str], ev: dict[str, Any]) -> None:
-    """Record an event (and any alias keys) as sent."""
-    for key in (ev["id"], *ev.get("aliases", [])):
-        if key and key not in sent_events:
-            sent_events.append(key)
+    """Record an event as sent (by its id only, same format as before)."""
+    if ev["id"] not in sent_events:
+        sent_events.append(ev["id"])
 
 
 def filter_new_events(
@@ -323,7 +322,7 @@ def filter_new_events(
         ev for ev in all_events
         if not any(
             key and key in seen
-            for key in (ev["id"], ev.get("raw_id"), *ev.get("aliases", []))
+            for key in (ev["id"], ev.get("raw_id"))
         )
     ]
     log.info("Found %d new event(s).", len(new))
@@ -431,7 +430,7 @@ def _make_course_event(
         if ts else "No due date"
     )
     return {
-        "id":          f"cm{cmid}",
+        "id":          name.replace(" is due", "").strip() or f"{course}_{cmid}",
         "raw_id":      "",
         "title":       name,
         "deadline":    deadline,
@@ -440,7 +439,7 @@ def _make_course_event(
         "course":      course,
         "description": "",
         "course_id":   cid,
-        "aliases":     [],
+        "aliases":     [f"cm{cmid}"],
     }
 
 
@@ -566,7 +565,7 @@ def merge_events(
     merged = list(calendar_events)
     added = 0
     for ev in course_events:
-        if ev["id"] in seen_cm or (ev.get("course_id", ""), ev["title"].lower()) in seen_names:
+        if any(a in seen_cm for a in ev.get("aliases", [])) or (ev.get("course_id", ""), ev["id"].lower()) in seen_names:
             continue
         merged.append(ev)
         added += 1
@@ -1048,7 +1047,7 @@ def main() -> None:
             return
 
         stage = "Loading State"
-        sent_events    = load_ids(EVENTS_FILE)
+        sent_events    = [k for k in load_ids(EVENTS_FILE) if not re.fullmatch(r"cm\d+", str(k))]
         sent_grades    = load_ids(GRADES_FILE)
         sent_reminders = load_ids(REMINDERS_FILE)
 
