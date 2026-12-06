@@ -8,6 +8,7 @@ Automated Python bot that monitors the MTI University Moodle portal and delivers
 
 | Feature | Details |
 |---|---|
+| Course Activities Scan | Also reads each course's **Activities** page (and falls back to the course page) to catch assignments that instructors post without a calendar event, including ones with no due date |
 | Verified Event Tracking | Pulls event details from Moodle's Calendar AJAX API and cross-checks them against the Dashboard **Upcoming events** block so only active, visible items are sent |
 | Schedule Change Detection | Tracks event timestamps (`timesort`) to detect rescheduled deadlines or quiz times, immediately sends an update alert, and resets old reminder keys |
 | Two-Stage Smart Reminders | Sends a 6-hour reminder and a final alert within 1 hour, distinguishing between **quiz openings**, **quiz closings**, and **regular tasks** |
