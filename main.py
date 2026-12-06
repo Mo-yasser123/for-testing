@@ -2,7 +2,7 @@
 MTI E-Learning Notifier
 ~~~~~~~~~~~~~~~~~~~~~~~
 Monitors the MTI Moodle platform for upcoming events, midterm grades, and final grades,
-then delivers formatted notifications to a Telegram chat and generates an iCalendar (.ics) feed.
+then delivers formatted notifications to a Telegram chat.
 
 Supports:
 - --test-channel / TEST_CHANNEL=true       : Sends to TEST_CHAT_ID without updating state files.
@@ -14,17 +14,16 @@ Supports:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import html
 import json
 import logging
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
 import requests
@@ -53,12 +52,12 @@ UNI_PASS: str             = os.getenv("UNI_PASS", "")
 ENV_DRY_RUN: bool         = _env_flag("DRY_RUN")
 ENV_TEST_CHANNEL: bool    = _env_flag("TEST_CHANNEL")
 ENV_PREVIEW_SAMPLES: bool = _env_flag("PREVIEW_SAMPLES")
+ENV_SEED: bool            = _env_flag("SEED")
 
 MOODLE_BASE_URL      = "https://elearning-01.mti.edu.eg"
 EVENTS_FILE          = BASE_DIR / "sent_events.json"
 GRADES_FILE          = BASE_DIR / "sent_grades.json"
 REMINDERS_FILE       = BASE_DIR / "sent_reminders.json"
-ICS_FILE             = BASE_DIR / "mti_deadlines.ics"
 CAIRO_TZ             = ZoneInfo("Africa/Cairo")
 MAX_PERSISTED_IDS    = 500
 REQUEST_TIMEOUT      = 25  # seconds
@@ -119,125 +118,7 @@ def save_ids(path: Path, ids: list[str]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Calendar helpers (.ics feed + Google Calendar link)
-# ---------------------------------------------------------------------------
-
-
-def _ics_escape(text: str) -> str:
-    return (
-        text.replace("\\", "\\\\")
-        .replace(";", r"\;")
-        .replace(",", r"\,")
-        .replace("\r\n", r"\n")
-        .replace("\n", r"\n")
-    )
-
-
-def build_google_calendar_url(event: dict[str, Any]) -> str:
-    ts = event.get("timesort")
-    if not ts:
-        return ""
-
-    dt_end = datetime.fromtimestamp(ts, tz=timezone.utc)
-    dt_start = dt_end - timedelta(minutes=30)
-    dates = f"{dt_start.strftime('%Y%m%dT%H%M%SZ')}/{dt_end.strftime('%Y%m%dT%H%M%SZ')}"
-
-    task = event["title"].replace(" is due", "").strip()
-    instructor = resolve_instructor(event["course"])
-    details_parts = [
-        f"Course: {event['course']}",
-        f"Instructor: {instructor}",
-    ]
-    if event.get("description"):
-        details_parts.append(f"Details: {event['description']}")
-    details_parts.append(f"Moodle: {event['link']}")
-
-    params = {
-        "action": "TEMPLATE",
-        "text": f"{task} ({event['course']})",
-        "dates": dates,
-        "details": "\n".join(details_parts),
-    }
-    return f"https://calendar.google.com/calendar/render?{urlencode(params)}"
-
-
-def save_ics_calendar(all_events: list[dict[str, Any]], path: Path = ICS_FILE) -> None:
-    now_stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    lines = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//MTI E-Learning Notifier//EN",
-        "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        "X-WR-CALNAME:MTI Deadlines",
-        "X-WR-TIMEZONE:Africa/Cairo",
-    ]
-
-    count = 0
-    for ev in all_events:
-        ts = ev.get("timesort")
-        if not ts:
-            continue
-
-        dt_end = datetime.fromtimestamp(ts, tz=timezone.utc)
-        dt_start = dt_end - timedelta(minutes=30)
-        task = ev["title"].replace(" is due", "").strip()
-        instructor = resolve_instructor(ev["course"])
-
-        raw_key = str(ev.get("raw_id") or ev["id"])
-        uid_hash = hashlib.md5(raw_key.encode("utf-8")).hexdigest()
-        uid = f"{uid_hash}@mti-notifier"
-
-        summary_text = f"[{ev['course']}] {task}"
-        desc_lines = [
-            f"Course: {ev['course']}",
-            f"Instructor: {instructor}",
-        ]
-        if ev.get("description"):
-            desc_lines.append(f"Details: {ev['description']}")
-        desc_lines.append(f"Moodle: {ev['link']}")
-
-        lines.extend([
-            "BEGIN:VEVENT",
-            f"UID:{uid}",
-            f"DTSTAMP:{now_stamp}",
-            f"DTSTART:{dt_start.strftime('%Y%m%dT%H%M%SZ')}",
-            f"DTEND:{dt_end.strftime('%Y%m%dT%H%M%SZ')}",
-            f"SUMMARY:{_ics_escape(summary_text)}",
-            f"DESCRIPTION:{_ics_escape(chr(10).join(desc_lines))}",
-            f"URL:{ev['link']}",
-            "BEGIN:VALARM",
-            f"TRIGGER;RELATED=END:-PT{REMINDER_HOURS}H",
-            "ACTION:DISPLAY",
-            f"DESCRIPTION:{_ics_escape(f'{task} is due in {REMINDER_HOURS} hours')}",
-            "END:VALARM",
-            "BEGIN:VALARM",
-            f"TRIGGER;RELATED=END:-PT{FINAL_REMINDER_HOURS}H",
-            "ACTION:DISPLAY",
-            f"DESCRIPTION:{_ics_escape(f'Final reminder: {task} is due in {FINAL_REMINDER_HOURS} hour')}",
-            "END:VALARM",
-            "END:VEVENT",
-        ])
-        count += 1
-
-    lines.append("END:VCALENDAR")
-    content = "\r\n".join(lines) + "\r\n"
-
-    def _strip_stamp(text: str) -> str:
-        return re.sub(r"^DTSTAMP:.*$", "", text, flags=re.MULTILINE)
-
-    if path.exists():
-        existing = path.read_text(encoding="utf-8")
-        if _strip_stamp(existing) == _strip_stamp(content):
-            log.info("Calendar file '%s' is already up to date (%d event(s)).", path.name, count)
-            return
-
-    path.write_text(content, encoding="utf-8", newline="")
-    log.info("Updated calendar file '%s' with %d event(s).", path.name, count)
-
-
-# ---------------------------------------------------------------------------
-# HTTP sessions
+# HTTP session
 # ---------------------------------------------------------------------------
 
 
@@ -258,23 +139,6 @@ def build_session() -> requests.Session:
     session.mount("https://", adapter)
     session.mount("http://",  adapter)
     return session
-
-
-def _build_telegram_session() -> requests.Session:
-    session = requests.Session()
-    retry = Retry(
-        total=3,
-        backoff_factor=1.5,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["POST"],
-        respect_retry_after_header=True,
-    )
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount("https://", adapter)
-    return session
-
-
-_TELEGRAM_SESSION = _build_telegram_session()
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +271,10 @@ def fetch_all_moodle_events(
 
         link   = ev.get("url") or f"{MOODLE_BASE_URL}/my/"
         course = (ev.get("course", {}).get("fullname") or "Unknown Course").strip()
+        course_id = str((ev.get("course") or {}).get("id") or "")
+
+        m_cm    = re.search(r"/mod/assign/view\.php\?id=(\d+)", link)
+        aliases = [f"cm{m_cm.group(1)}"] if m_cm else []
 
         raw_desc    = ev.get("description") or ""
         description = (
@@ -420,26 +288,30 @@ def fetch_all_moodle_events(
         )
 
         clean_title = title.replace(" is due", "").strip()
-        legacy_key  = clean_title or event_id or f"{title}_{deadline}"
-        if event_id:
-            storage_key = f"{course} | {clean_title or title} (#{event_id})"
-        else:
-            storage_key = f"{course} | {clean_title or title} ({deadline})"
+        storage_key = clean_title or event_id or f"{title}_{deadline}"
 
         results.append({
             "id":          storage_key,
             "raw_id":      event_id,
-            "legacy_id":   legacy_key,
             "title":       title,
             "deadline":    deadline,
             "timesort":    ts,
             "link":        link,
             "course":      course,
             "description": description,
+            "course_id":   course_id,
+            "aliases":     aliases,
         })
 
     log.info("Verified %d calendar event(s) against dashboard.", len(results))
     return results
+
+
+def _remember_event(sent_events: list[str], ev: dict[str, Any]) -> None:
+    """Record an event (and any alias keys) as sent."""
+    for key in (ev["id"], *ev.get("aliases", [])):
+        if key and key not in sent_events:
+            sent_events.append(key)
 
 
 def filter_new_events(
@@ -449,9 +321,10 @@ def filter_new_events(
     seen = set(sent_ids)
     new = [
         ev for ev in all_events
-        if ev["id"] not in seen
-        and (not ev.get("raw_id") or ev["raw_id"] not in seen)
-        and (not ev.get("legacy_id") or ev["legacy_id"] not in seen)
+        if not any(
+            key and key in seen
+            for key in (ev["id"], ev.get("raw_id"), *ev.get("aliases", []))
+        )
     ]
     log.info("Found %d new event(s).", len(new))
     return new
@@ -477,35 +350,22 @@ def filter_reminder_events(
         if ev["id"] in skip_event_ids:
             continue
 
-        raw_id    = ev.get("raw_id") or ""
-        legacy_id = ev.get("legacy_id") or ""
-
+        raw_id = ev.get("raw_id") or ""
         final_key = f"{ev['id']}_final"
         first_key = f"{ev['id']}_{REMINDER_HOURS}h"
-
-        old_final_keys = {
-            k for k in (
-                f"{raw_id}_final" if raw_id else "",
-                f"{legacy_id}_final" if legacy_id else "",
-            )
-            if k
-        }
-        old_first_keys = {
-            k for k in (
-                ev["id"],
-                raw_id,
-                legacy_id,
-                f"{raw_id}_{REMINDER_HOURS}h" if raw_id else "",
-                f"{legacy_id}_{REMINDER_HOURS}h" if legacy_id else "",
-            )
-            if k
-        }
+        old_final_key = f"{raw_id}_final" if raw_id else ""
+        old_first_key = f"{raw_id}_{REMINDER_HOURS}h" if raw_id else ""
 
         if ts <= final_cutoff_ts:
-            if final_key not in already_reminded and not (old_final_keys & already_reminded):
+            if final_key not in already_reminded and old_final_key not in already_reminded:
                 final_reminders.append({**ev, "reminder_key": final_key})
         else:
-            if first_key not in already_reminded and not (old_first_keys & already_reminded):
+            if (
+                first_key not in already_reminded
+                and ev["id"] not in already_reminded
+                and old_first_key not in already_reminded
+                and raw_id not in already_reminded
+            ):
                 first_reminders.append({**ev, "reminder_key": first_key})
 
     log.info(
@@ -514,6 +374,205 @@ def filter_reminder_events(
         len(final_reminders),
     )
     return first_reminders, final_reminders
+
+
+# ---------------------------------------------------------------------------
+# Course "Activities" scraping
+# Some instructors post assignments inside the course without a calendar event,
+# so the calendar alone misses them.
+# ---------------------------------------------------------------------------
+
+_DATE_RE = re.compile(
+    r"(\d{1,2})\s+([A-Za-z]{3,9})(?:\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])?"
+)
+
+
+def parse_moodle_datetime(text: str) -> int | None:
+    """Parse '... 17 October[ 2026], 11:59 PM' (or a raw unix timestamp) to a unix timestamp."""
+    text = (text or "").strip()
+    if not text or text in ("-", "\u2014", "\u2013"):
+        return None
+    if text.isdigit() and len(text) >= 9:
+        return int(text)
+
+    m = _DATE_RE.search(text)
+    if not m:
+        return None
+    day, mon, year, hour, minute, ampm = m.groups()
+    try:
+        month = datetime.strptime(mon[:3].title(), "%b").month
+        hour_i = int(hour)
+        if ampm:
+            hour_i = hour_i % 12 + (12 if ampm.lower() == "pm" else 0)
+        now = datetime.now(tz=CAIRO_TZ)
+        if year:
+            dt = datetime(int(year), month, int(day), hour_i, int(minute), tzinfo=CAIRO_TZ)
+        else:
+            # Moodle's overview table omits the year: pick the nearest sensible one.
+            dt = datetime(now.year, month, int(day), hour_i, int(minute), tzinfo=CAIRO_TZ)
+            if dt < now - timedelta(days=180):
+                dt = dt.replace(year=now.year + 1)
+        return int(dt.timestamp())
+    except ValueError:
+        return None
+
+
+def _visible_text(tag) -> str:
+    for hidden in tag.select(".accesshide, .sr-only, .visually-hidden"):
+        hidden.extract()
+    return tag.get_text(" ", strip=True)
+
+
+def _make_course_event(
+    cid: str, course: str, cmid: str, name: str, link: str, ts: int | None
+) -> dict[str, Any]:
+    deadline = (
+        datetime.fromtimestamp(ts, tz=CAIRO_TZ).strftime("%A, %d %b %Y  %I:%M %p")
+        if ts else "No due date"
+    )
+    return {
+        "id":          f"cm{cmid}",
+        "raw_id":      "",
+        "title":       name,
+        "deadline":    deadline,
+        "timesort":    ts,
+        "link":        link,
+        "course":      course,
+        "description": "",
+        "course_id":   cid,
+        "aliases":     [],
+    }
+
+
+def _parse_overview_assignments(page_html: str, cid: str, course: str) -> list[dict[str, Any]]:
+    """Strategy A: course/overview.php -> 'Assignments' table (data-mdl-overview-* attributes)."""
+    soup = BeautifulSoup(page_html, "html.parser")
+    items: list[dict[str, Any]] = []
+
+    for row in soup.select("tr[data-mdl-overview-cmid]"):
+        link_el = row.select_one("a[href*='/mod/assign/view.php']")
+        if not link_el:
+            continue
+        cmid = str(row.get("data-mdl-overview-cmid") or "").strip()
+        if not cmid:
+            continue
+
+        name_td = row.select_one("[data-mdl-overview-item='name']")
+        name = (name_td.get("data-mdl-overview-value") if name_td else "") or _visible_text(link_el)
+        name = str(name).strip()
+        if not name:
+            continue
+
+        due_td = row.select_one("[data-mdl-overview-item='duedate']")
+        raw_due = ""
+        if due_td:
+            raw_due = due_td.get("data-mdl-overview-value") or due_td.get_text(" ", strip=True)
+        ts = parse_moodle_datetime(str(raw_due))
+
+        link = urljoin(MOODLE_BASE_URL + "/", link_el.get("href", ""))
+        items.append(_make_course_event(cid, course, cmid, name, link, ts))
+    return items
+
+
+def _parse_course_page_assignments(page_html: str, cid: str, course: str) -> list[dict[str, Any]]:
+    """Strategy B (fallback): course/view.php -> assignment links + 'Due:' activity dates."""
+    soup = BeautifulSoup(page_html, "html.parser")
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for a in soup.select("a[href*='/mod/assign/view.php']"):
+        m = re.search(r"[?&]id=(\d+)", a.get("href", ""))
+        if not m or m.group(1) in seen:
+            continue
+        name = _visible_text(a)
+        if not name:
+            continue
+        cmid = m.group(1)
+        seen.add(cmid)
+
+        ts = None
+        box = a.find_parent("li", class_="activity") or a.find_parent(attrs={"data-for": "cmitem"})
+        dates_el = box.select_one("[data-region='activity-dates']") if box else None
+        if dates_el:
+            due = re.search(r"Due:\s*(.+)", dates_el.get_text(" ", strip=True))
+            if due:
+                ts = parse_moodle_datetime(due.group(1))
+
+        link = urljoin(MOODLE_BASE_URL + "/", a.get("href", ""))
+        items.append(_make_course_event(cid, course, cmid, name, link, ts))
+    return items
+
+
+def fetch_course_assignments(
+    session: requests.Session,
+    dashboard_html: str,
+    dry_run: bool = False,
+) -> list[dict[str, Any]]:
+    """Return upcoming / undated assignments found inside each enrolled course."""
+    soup = BeautifulSoup(dashboard_html, "html.parser")
+    courses: dict[str, str] = {}
+    for a in soup.select("a[href*='course/view.php?id=']"):
+        m = re.search(r"id=(\d+)", a.get("href", ""))
+        name = a.get_text(" ", strip=True)
+        if m and name:
+            courses.setdefault(m.group(1), name)
+
+    now_ts = int(datetime.now(tz=CAIRO_TZ).timestamp())
+    results: list[dict[str, Any]] = []
+
+    for cid, cname in courses.items():
+        try:
+            items: list[dict[str, Any]] = []
+            source = "overview"
+
+            r = session.get(f"{MOODLE_BASE_URL}/course/overview.php?id={cid}", timeout=REQUEST_TIMEOUT)
+            if r.status_code == 200:
+                h1 = BeautifulSoup(r.text, "html.parser").select_one("h1")
+                course_name = h1.get_text(" ", strip=True) if h1 else cname
+                items = _parse_overview_assignments(r.text, cid, course_name or cname)
+
+            if not items:
+                source = "course page"
+                r2 = session.get(f"{MOODLE_BASE_URL}/course/view.php?id={cid}", timeout=REQUEST_TIMEOUT)
+                r2.raise_for_status()
+                h1 = BeautifulSoup(r2.text, "html.parser").select_one("h1")
+                course_name = h1.get_text(" ", strip=True) if h1 else cname
+                items = _parse_course_page_assignments(r2.text, cid, course_name or cname)
+
+            upcoming = [ev for ev in items if not ev["timesort"] or ev["timesort"] > now_ts]
+            log.info(
+                "Course %s (%s): %d assignment(s) via %s, %d upcoming/undated.",
+                cid, cname, len(items), source, len(upcoming),
+            )
+            results.extend(upcoming)
+        except Exception as exc:
+            log.warning("Could not read activities for '%s'.", cname, exc_info=True)
+            notify_error(exc, stage=f"Fetching Course Activities ({cname})", dry_run=dry_run)
+
+    return results
+
+
+def merge_events(
+    calendar_events: list[dict[str, Any]],
+    course_events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Calendar events win; course items are added only if the calendar doesn't already have them."""
+    seen_cm: set[str] = set()
+    seen_names: set[tuple[str, str]] = set()
+    for ev in calendar_events:
+        seen_cm.update(ev.get("aliases", []))
+        seen_names.add((ev.get("course_id", ""), ev["id"].lower()))
+
+    merged = list(calendar_events)
+    added = 0
+    for ev in course_events:
+        if ev["id"] in seen_cm or (ev.get("course_id", ""), ev["title"].lower()) in seen_names:
+            continue
+        merged.append(ev)
+        added += 1
+
+    log.info("Added %d assignment(s) found only inside courses.", added)
+    return merged
 
 
 # ---------------------------------------------------------------------------
@@ -549,23 +608,19 @@ _FINAL_KEYWORDS = [
 ]
 
 
-def _matches_keywords(text: str, tokens: set[str], keywords: list[str]) -> bool:
-    if any(" " in kw and kw in text for kw in keywords):
-        return True
-    if any(" " not in kw and kw in tokens for kw in keywords):
-        return True
-    return False
-
-
 def _detect_exam_type(row_text: str) -> str | None:
     cleaned = re.sub(r"""["'/\\-]+""", " ", row_text.lower())
     text = re.sub(r"\s+", " ", cleaned).strip()
     tokens = set(text.split())
 
-    if _matches_keywords(text, tokens, _FINAL_KEYWORDS):
+    if any(kw in text for kw in _FINAL_KEYWORDS):
         return "final"
-    if _matches_keywords(text, tokens, _MIDTERM_KEYWORDS):
+
+    if any(" " in kw and kw in text for kw in _MIDTERM_KEYWORDS):
         return "midterm"
+    if any(" " not in kw and kw in tokens for kw in _MIDTERM_KEYWORDS):
+        return "midterm"
+
     return None
 
 
@@ -654,7 +709,7 @@ def send_message(text: str, target_chat_id: str, dry_run: bool = False) -> bool:
 
     endpoint = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
-        r = _TELEGRAM_SESSION.post(
+        r = requests.post(
             endpoint,
             json={
                 "chat_id": target_chat_id,
@@ -698,27 +753,13 @@ def build_event_message(event: dict[str, Any]) -> str:
     task       = event["title"].replace(" is due", "").strip()
     instructor = resolve_instructor(event["course"])
     e          = html.escape
-    kind       = _classify_event(event)
-
-    if kind == "quiz_closes":
-        header = "📝 <b>QUIZ NOTIFICATION</b>"
-        label  = "Quiz"
-        note   = f"في ميعاد قفل كويز نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه."
-    elif kind == "quiz_opens":
-        header = "📝 <b>QUIZ NOTIFICATION</b>"
-        label  = "Quiz"
-        note   = f"في كويز جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه."
-    else:
-        header = "📌 <b>ASSIGNMENT NOTIFICATION</b>"
-        label  = "Assignment"
-        note   = f"في assignment جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه."
 
     parts = [
-        header,
+        "📌 <b>ACADEMIC NOTIFICATION</b>",
         _DIVIDER,
         f"<b>Course</b>      {e(event['course'])}",
         f"<b>Instructor</b>  {e(instructor)}",
-        f"<b>{label:<10}</b>  {e(task)}",
+        f"<b>Task</b>        {e(task)}",
         f"<b>Deadline</b>    {e(event['deadline'])}",
     ]
 
@@ -728,16 +769,11 @@ def build_event_message(event: dict[str, Any]) -> str:
             desc = desc[:147] + "..."
         parts.append(f"<b>Details</b>     <i>{e(desc)}</i>")
 
-    footer_links = [f"<a href='{e(event['link'], quote=True)}'><b>Open in Moodle</b></a>"]
-    gcal_url = build_google_calendar_url(event)
-    if gcal_url:
-        footer_links.append(f"<a href='{e(gcal_url, quote=True)}'><b>Add to Google Calendar</b></a>")
-
     parts += [
         "",
-        note,
+        f"في assignment جديد نزل يا شباب على المنصة لكورس <b>{e(event['course'])}</b>، خشوا شيكوا عليه.",
         _DIVIDER,
-        "  |  ".join(footer_links),
+        f"<a href='{e(event['link'], quote=True)}'><b>Open in Moodle</b></a>",
     ]
     return "\n".join(parts)
 
@@ -896,24 +932,14 @@ def notify_error(exc: Exception, stage: str = "General", dry_run: bool = False) 
 def send_sample_previews(target_chat_id: str, dry_run: bool) -> None:
     now = datetime.now(tz=CAIRO_TZ)
     fmt = "%A, %d %b %Y  %I:%M %p"
-    sample_due = now + timedelta(days=2)
 
     samples = [
         build_event_message({
             "title": "Lab 5 Submission is due",
             "course": "Introduction to Programming",
-            "deadline": sample_due.strftime(fmt),
-            "timesort": int(sample_due.timestamp()),
+            "deadline": (now + timedelta(days=2)).strftime(fmt),
             "link": f"{MOODLE_BASE_URL}/my/",
             "description": "Upload your code and flowchart before the deadline.",
-        }),
-        build_event_message({
-            "title": "Quiz 2 opens",
-            "course": "Linear Algebra",
-            "deadline": (now + timedelta(days=3)).strftime(fmt),
-            "timesort": int((now + timedelta(days=3)).timestamp()),
-            "link": f"{MOODLE_BASE_URL}/mod/quiz/view.php?id=101",
-            "description": "Covers Chapters 1 to 3.",
         }),
         build_reminder_message({
             "title": "Quiz 1 closes",
@@ -968,6 +994,12 @@ def parse_args() -> argparse.Namespace:
         default=ENV_PREVIEW_SAMPLES,
         help="Send sample preview messages to TEST_CHAT_ID without saving state files.",
     )
+    parser.add_argument(
+        "--seed",
+        action="store_true",
+        default=ENV_SEED,
+        help="Mark all currently visible events as already sent, without sending messages.",
+    )
     return parser.parse_args()
 
 
@@ -975,6 +1007,7 @@ def main() -> None:
     args = parse_args()
     dry_run: bool         = args.dry_run
     preview_samples: bool = args.preview_samples
+    seed: bool            = args.seed
     test_channel: bool    = args.test_channel or preview_samples
 
     target_chat_id = TEST_CHAT_ID if test_channel else CHAT_ID
@@ -1024,14 +1057,30 @@ def main() -> None:
         dashboard_html, sesskey = authenticate(session)
 
         stage = "Fetching Events"
-        all_events = fetch_all_moodle_events(session, sesskey, dashboard_html)
+        calendar_events = fetch_all_moodle_events(session, sesskey, dashboard_html)
+
+        stage = "Fetching Course Activities"
+        course_events = fetch_course_assignments(session, dashboard_html, dry_run=dry_run)
+        all_events = merge_events(calendar_events, course_events)
+
+        if seed:
+            stage = "Seeding State"
+            for ev in all_events:
+                _remember_event(sent_events, ev)
+            if skip_state_save:
+                log.info("Seed run: %d event(s) found; nothing saved (dry/test mode).", len(all_events))
+            else:
+                save_ids(EVENTS_FILE, sent_events)
+                log.info("Seeded %d event(s) into sent_events.json without sending messages.", len(all_events))
+            return
+
         new_events = filter_new_events(all_events, sent_events)
 
         stage = "Sending Events"
         sent_new_ids: set[str] = set()
         for ev in new_events:
             if send_message(build_event_message(ev), target_chat_id=target_chat_id, dry_run=dry_run):
-                sent_events.append(ev["id"])
+                _remember_event(sent_events, ev)
                 sent_new_ids.add(ev["id"])
 
         stage = "Sending Reminders"
@@ -1060,7 +1109,6 @@ def main() -> None:
             save_ids(EVENTS_FILE, sent_events)
             save_ids(GRADES_FILE, sent_grades)
             save_ids(REMINDERS_FILE, sent_reminders)
-            save_ics_calendar(all_events, ICS_FILE)
             log.info("Run completed successfully.")
 
     except Exception as exc:
