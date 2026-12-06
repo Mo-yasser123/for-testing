@@ -109,12 +109,33 @@ def resolve_instructor(course: str) -> str:
 
 
 def load_ids(path: Path) -> list[str]:
+    """Load a state file. A missing file is a first run; a broken file stops the run.
+
+    Silently treating a broken file as empty would make the bot re-send every
+    event it has ever sent, so a real parse error raises instead.
+    """
     try:
-        with path.open("r", encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-            return data if isinstance(data, list) else []
-    except (FileNotFoundError, json.JSONDecodeError):
+        raw = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
         return []
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as first_err:
+        # Tolerate a trailing comma left behind by a manual edit: ["a", "b",]
+        repaired = re.sub(r",\s*([\]}])", r"\1", raw)
+        try:
+            data = json.loads(repaired)
+            log.warning("%s had a trailing comma; parsed it anyway.", path.name)
+        except json.JSONDecodeError:
+            raise RuntimeError(
+                f"{path.name} is not valid JSON ({first_err}). "
+                "Fix the file; the run was stopped so old items are not re-sent."
+            ) from first_err
+
+    if not isinstance(data, list):
+        raise RuntimeError(f"{path.name} must contain a JSON list.")
+    return data
 
 
 def save_ids(path: Path, ids: list[str]) -> None:
@@ -278,7 +299,7 @@ def fetch_all_moodle_events(
         course = (ev.get("course", {}).get("fullname") or "Unknown Course").strip()
         course_id = str((ev.get("course") or {}).get("id") or "")
 
-        m_cm    = re.search(r"/mod/assign/view\.php\?id=(\d+)", link)
+        m_cm    = re.search(r"/mod/[a-z_]+/view\.php\?id=(\d+)", link)
         aliases = [f"cm{m_cm.group(1)}"] if m_cm else []
 
         raw_desc    = ev.get("description") or ""
@@ -293,7 +314,9 @@ def fetch_all_moodle_events(
         )
 
         clean_title = title.replace(" is due", "").strip()
-        storage_key = clean_title or event_id or f"{title}_{deadline}"
+        base_key    = clean_title or event_id or f"{title}_{deadline}"
+        code        = (m_cm.group(1) if m_cm else "") or event_id
+        storage_key = f"{base_key} #{code}" if code else base_key
 
         results.append({
             "id":          storage_key,
@@ -306,6 +329,7 @@ def fetch_all_moodle_events(
             "description": description,
             "course_id":   course_id,
             "aliases":     aliases,
+            "legacy_id":   base_key,
         })
 
     log.info("Verified %d calendar event(s) against dashboard.", len(results))
@@ -318,6 +342,9 @@ def _remember_event(sent_events: list[str], ev: dict[str, Any]) -> None:
         sent_events.append(ev["id"])
 
 
+# An event counts as already sent if its coded key ("<name> #<code>"), its calendar id, or its
+# plain name (the format older versions saved) is in the state file. New events are saved with
+# the coded key, so only names that were already in the file before can ever be treated as duplicates.
 def filter_new_events(
     all_events: list[dict[str, Any]],
     sent_ids: list[str],
@@ -327,7 +354,7 @@ def filter_new_events(
         ev for ev in all_events
         if not any(
             key and key in seen
-            for key in (ev["id"], ev.get("raw_id"))
+            for key in (ev["id"], ev.get("raw_id"), ev.get("legacy_id"))
         )
     ]
     log.info("Found %d new event(s).", len(new))
@@ -359,9 +386,16 @@ def filter_reminder_events(
         first_key = f"{ev['id']}_{REMINDER_HOURS}h"
         old_final_key = f"{raw_id}_final" if raw_id else ""
         old_first_key = f"{raw_id}_{REMINDER_HOURS}h" if raw_id else ""
+        legacy        = ev.get("legacy_id") or ""
+        legacy_final  = f"{legacy}_final" if legacy else ""
+        legacy_first  = f"{legacy}_{REMINDER_HOURS}h" if legacy else ""
 
         if ts <= final_cutoff_ts:
-            if final_key not in already_reminded and old_final_key not in already_reminded:
+            if (
+                final_key not in already_reminded
+                and old_final_key not in already_reminded
+                and legacy_final not in already_reminded
+            ):
                 final_reminders.append({**ev, "reminder_key": final_key})
         else:
             if (
@@ -369,6 +403,8 @@ def filter_reminder_events(
                 and ev["id"] not in already_reminded
                 and old_first_key not in already_reminded
                 and raw_id not in already_reminded
+                and legacy_first not in already_reminded
+                and legacy not in already_reminded
             ):
                 first_reminders.append({**ev, "reminder_key": first_key})
 
@@ -434,8 +470,9 @@ def _make_course_event(
         datetime.fromtimestamp(ts, tz=CAIRO_TZ).strftime("%A, %d %b %Y  %I:%M %p")
         if ts else "No due date"
     )
+    clean_name = name.replace(" is due", "").strip() or f"{course}_{cmid}"
     return {
-        "id":          name.replace(" is due", "").strip() or f"{course}_{cmid}",
+        "id":          f"{clean_name} #{cmid}",
         "raw_id":      "",
         "title":       name,
         "deadline":    deadline,
@@ -445,6 +482,7 @@ def _make_course_event(
         "description": "",
         "course_id":   cid,
         "aliases":     [f"cm{cmid}"],
+        "legacy_id":   clean_name,
     }
 
 
@@ -567,16 +605,19 @@ def merge_events(
     course_events: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Calendar events win; course items are added only if the calendar doesn't already have them."""
+    seen_ids: set[str] = set()
     seen_cm: set[str] = set()
     seen_names: set[tuple[str, str]] = set()
     for ev in calendar_events:
+        seen_ids.add(ev["id"])
         seen_cm.update(ev.get("aliases", []))
-        seen_names.add((ev.get("course_id", ""), ev["id"].lower()))
+        seen_names.add((ev.get("course_id", ""), (ev.get("legacy_id") or ev["id"]).lower()))
 
     merged = list(calendar_events)
     added = 0
     for ev in course_events:
-        if any(a in seen_cm for a in ev.get("aliases", [])) or (ev.get("course_id", ""), ev["id"].lower()) in seen_names:
+        same_name = (ev.get("course_id", ""), (ev.get("legacy_id") or ev["id"]).lower()) in seen_names
+        if ev["id"] in seen_ids or any(a in seen_cm for a in ev.get("aliases", [])) or same_name:
             continue
         merged.append(ev)
         added += 1
