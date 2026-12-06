@@ -1,6 +1,8 @@
-name: MTI Moodle Telegram Notifier (Dev)
+name: MTI Moodle Telegram Notifier
 
 on:
+  schedule:
+    - cron: "13,23,33,43,53 * * * *"
   workflow_dispatch:
     inputs:
       test_channel:
@@ -15,9 +17,13 @@ on:
         description: "Print messages to logs without sending to Telegram or saving state"
         type: boolean
         default: false
+      seed:
+        description: "Mark everything currently visible as already sent (no messages), then save state"
+        type: boolean
+        default: false
 
 concurrency:
-  group: mti-moodle-notifier-dev
+  group: mti-moodle-notifier
   cancel-in-progress: false
 
 permissions:
@@ -50,6 +56,7 @@ jobs:
           TEST_CHANNEL: ${{ inputs.test_channel }}
           PREVIEW_SAMPLES: ${{ inputs.preview_samples }}
           DRY_RUN: ${{ inputs.dry_run }}
+          SEED: ${{ inputs.seed }}
         run: python main.py
 
       - name: Commit updated notification state
@@ -57,10 +64,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add sent_events.json sent_grades.json sent_reminders.json mti_deadlines.ics
+          git add sent_events.json sent_grades.json sent_reminders.json
           if git diff --staged --quiet; then
             echo "No state changes to commit."
           else
-            git commit -m "chore: update sent notifications state and calendar"
+            git commit -m "chore: update sent notifications state"
             git push
           fi
