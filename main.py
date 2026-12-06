@@ -64,6 +64,11 @@ REQUEST_TIMEOUT      = 25  # seconds
 REMINDER_HOURS       = 6   # first reminder before the deadline
 FINAL_REMINDER_HOURS = 1   # final reminder before the deadline
 
+# Only these courses get their "Activities" page scanned (assignments posted inside the course).
+# Every other course keeps using the calendar only, exactly as before.
+COURSE_SCAN_KEYWORDS = ("linear algebra",)
+COURSE_SCAN_IDS      = {"46126"}
+
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
@@ -519,7 +524,11 @@ def fetch_course_assignments(
     now_ts = int(datetime.now(tz=CAIRO_TZ).timestamp())
     results: list[dict[str, Any]] = []
 
+    scanned = 0
     for cid, cname in courses.items():
+        if cid not in COURSE_SCAN_IDS and not any(k in cname.lower() for k in COURSE_SCAN_KEYWORDS):
+            continue
+        scanned += 1
         try:
             items: list[dict[str, Any]] = []
             source = "overview"
@@ -548,6 +557,8 @@ def fetch_course_assignments(
             log.warning("Could not read activities for '%s'.", cname, exc_info=True)
             notify_error(exc, stage=f"Fetching Course Activities ({cname})", dry_run=dry_run)
 
+    if not scanned:
+        log.warning("No course matched COURSE_SCAN_KEYWORDS / COURSE_SCAN_IDS; skipped course scan.")
     return results
 
 
